@@ -42,8 +42,31 @@ async def _ensure_session(hass, state) -> None:
         raise _error("cannot_connect") from exc
 
 
-async def list_saved_registrations(hass, state) -> dict:
+def _raise_read_error(hass, state, exc):
+    if isinstance(exc, AuthenticationFailed):
+        raise _error("authentication_failed") from exc
+    if isinstance(exc, InteractiveChallenge):
+        raise _error("login_challenge") from exc
+    if isinstance(exc, UnexpectedRedirect):
+        raise _error("unexpected_redirect") from exc
+    if isinstance(exc, UnexpectedPage):
+        record_page_error(hass, state.entry, exc)
+        raise _error("form_changed") from exc
+    raise _error("cannot_connect") from exc
+
+
+async def list_saved_registrations(hass, state, *, refresh: bool = True) -> dict:
     """Refresh choices from the account's currently visible forms."""
+    cache = getattr(state, "read_cache", None)
+    if cache is not None:
+        if refresh:
+            try:
+                await cache.refresh_vehicles()
+            except (AuthenticationFailed, InteractiveChallenge, UnexpectedRedirect, UnexpectedPage,
+                    aiohttp.ClientError, TimeoutError, OSError) as exc:
+                _raise_read_error(hass, state, exc)
+        return {"vehicles": [asdict(vehicle) for vehicle in cache.cached_vehicles()],
+                "can_save_new": state.enable_save_new}
     async with state.lock:
         await _ensure_session(hass, state)
         try:
@@ -55,6 +78,20 @@ async def list_saved_registrations(hass, state) -> dict:
             raise _error("cannot_connect") from exc
         clear_page_error(hass, state.entry)
         return {"vehicles": [asdict(vehicle) for vehicle in vehicles], "can_save_new": state.enable_save_new}
+
+
+async def list_booked_sessions(hass, state, *, refresh: bool = False) -> dict:
+    """Return cached current sessions or refresh them without blocking Book."""
+    cache = getattr(state, "read_cache", None)
+    if cache is None:
+        raise _validation("entry_unavailable")
+    if refresh:
+        try:
+            await cache.refresh_history()
+        except (AuthenticationFailed, InteractiveChallenge, UnexpectedRedirect, UnexpectedPage,
+                aiohttp.ClientError, TimeoutError, OSError) as exc:
+            _raise_read_error(hass, state, exc)
+    return {"sessions": cache.cached_history()}
 
 
 async def book_visitor(hass, state, *, saved_vehicle_id: str | None = None,
@@ -75,13 +112,17 @@ async def book_visitor(hass, state, *, saved_vehicle_id: str | None = None,
         if normalized:
             registration = normalized
         else:
-            try:
-                choices = await list_saved_vehicles(state.session, state.context)
-            except UnexpectedPage as exc:
-                record_page_error(hass, state.entry, exc)
-                raise _error("form_changed") from exc
-            except (aiohttp.ClientError, TimeoutError, OSError) as exc:
-                raise _error("cannot_connect") from exc
+            cache = getattr(state, "read_cache", None)
+            if cache is not None:
+                choices = cache.cached_vehicles()
+            else:
+                try:
+                    choices = await list_saved_vehicles(state.session, state.context)
+                except UnexpectedPage as exc:
+                    record_page_error(hass, state.entry, exc)
+                    raise _error("form_changed") from exc
+                except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+                    raise _error("cannot_connect") from exc
             matches = [vehicle for vehicle in choices if vehicle.id == saved_vehicle_id]
             if len(matches) != 1:
                 raise _validation("vehicle_missing")
@@ -134,7 +175,9 @@ async def book_visitor(hass, state, *, saved_vehicle_id: str | None = None,
             raise _error("outcome_unknown" if committed else "cannot_connect") from exc
         clear_page_error(hass, state.entry)
         refresh_warning = None
-        if save:
+        if save and getattr(state, "read_cache", None) is not None:
+            state.read_cache.start_vehicle_refresh()
+        if save and getattr(state, "read_cache", None) is None:
             try:
                 await list_saved_vehicles(state.session, state.context)
             except UnexpectedPage as exc:
@@ -179,7 +222,10 @@ async def async_register_services(hass) -> None:
         return entry.runtime_data
 
     async def list_action(call):
-        return await list_saved_registrations(hass, state_for(call))
+        return await list_saved_registrations(hass, state_for(call), refresh=call.data.get("refresh", True))
+
+    async def sessions_action(call):
+        return await list_booked_sessions(hass, state_for(call), refresh=call.data.get("refresh", False))
 
     async def book_action(call):
         data = call.data
@@ -194,7 +240,9 @@ async def async_register_services(hass) -> None:
         return await dismiss_last_result(state_for(call), call.data["attempt_id"])
 
     entry = {vol.Optional("config_entry_id"): str}
-    hass.services.async_register(DOMAIN, "list_saved_registrations", list_action, schema=vol.Schema(entry), supports_response=SupportsResponse.ONLY)
+    read = {**entry, vol.Optional("refresh"): bool}
+    hass.services.async_register(DOMAIN, "list_saved_registrations", list_action, schema=vol.Schema(read), supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, "list_booked_sessions", sessions_action, schema=vol.Schema(read), supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, "book_visitor", book_action, schema=vol.Schema({
         **entry, vol.Optional("saved_vehicle_id"): str, vol.Optional("new_registration"): str,
         vol.Optional("save", default=False): bool, vol.Optional("nickname"): str,

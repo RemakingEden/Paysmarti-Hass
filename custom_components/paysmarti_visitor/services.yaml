@@ -7,6 +7,23 @@ list_saved_registrations:
       selector:
         config_entry:
           integration: paysmarti_visitor
+    refresh:
+      required: false
+      selector:
+        boolean:
+list_booked_sessions:
+  name: List booked sessions
+  description: Show current and upcoming Paysmarti sessions for this account, including bookings made outside Home Assistant.
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: paysmarti_visitor
+    refresh:
+      required: false
+      selector:
+        boolean:
 book_visitor:
   name: Book visitor
   description: Submit a visitor booking after checking the current form.

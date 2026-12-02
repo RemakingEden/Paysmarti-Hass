@@ -10,7 +10,7 @@ from homeassistant.helpers.typing import UNDEFINED
 
 from custom_components.paysmarti_visitor.models import (
     AuthenticationFailed, BookingContext, DiscoveryChoiceRequired,
-    InteractiveChallenge, PermitOption, StreetOption,
+    InteractiveChallenge, PermitOption, StreetOption, VehicleOption,
 )
 
 
@@ -236,12 +236,13 @@ async def test_runtime_unload_reload_and_save_default(setup, monkeypatch):
     monkeypatch.setattr("custom_components.paysmarti_visitor.create_paysmarti_session", lambda hass: sessions.append(Session()) or sessions[-1])
     monkeypatch.setattr("custom_components.paysmarti_visitor.PaysmartiAuthenticator", FakeAuthenticator)
     async def discover(session, permit, street):
-        return BookingContext("p1", permit, "s1", street)
-    monkeypatch.setattr("custom_components.paysmarti_visitor.discover_context", discover)
+        return BookingContext("p1", permit, "s1", street), [VehicleOption("v1", "AA00AAA", "AA00AAA")]
+    monkeypatch.setattr("custom_components.paysmarti_visitor.discover_context_with_vehicles", discover, raising=False)
     entry = SimpleNamespace(entry_id="one", data={"email": "a@example.test", "password": "secret", "permit_label": "Visitor", "street_label": "Main Street"}, options={})
     hass = FakeHass([entry])
     assert await async_setup_entry(hass, entry)
     assert entry.runtime_data.context.permit_label == "Visitor"
+    assert entry.runtime_data.read_cache.cached_vehicles() == [VehicleOption("v1", "AA00AAA", "AA00AAA")]
     assert entry.runtime_data.booker is not None
     assert entry.runtime_data.enable_save_new is False
     entry.options["enable_save_new"] = True

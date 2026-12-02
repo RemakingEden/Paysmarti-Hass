@@ -13,7 +13,7 @@ from homeassistant.core import SupportsResponse
 
 from custom_components.paysmarti_visitor.booking import PaysmartiBooker
 from custom_components.paysmarti_visitor.models import AuthenticationFailed, BookingContext, BookingReceipt, BookingRejected, InteractiveChallenge, OutcomeUnknown, UnexpectedPage, UnexpectedRedirect, VehicleOption
-from custom_components.paysmarti_visitor.services import book_visitor, get_last_result, list_saved_registrations
+from custom_components.paysmarti_visitor.services import book_visitor, get_last_result, list_booked_sessions, list_saved_registrations
 
 
 START = datetime(2026, 11, 13, 10, tzinfo=timezone.utc)
@@ -278,6 +278,61 @@ async def test_saved_list_and_last_result(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cached_read_returns_immediately_and_refresh_does_not_block_book():
+    state = runtime()
+    gate = asyncio.Event()
+    class Cache:
+        def cached_vehicles(self):
+            return [VehicleOption("v1", "AA00AAA", "AA00AAA")]
+        def cached_history(self):
+            return []
+        async def refresh_vehicles(self):
+            await gate.wait()
+        async def refresh_history(self):
+            await gate.wait()
+    state.read_cache = Cache()
+    cached = await list_saved_registrations(None, state, refresh=False)
+    assert cached["vehicles"][0]["registration"] == "AA00AAA"
+    assert await list_booked_sessions(None, state, refresh=False) == {"sessions": []}
+    refresh = asyncio.create_task(list_saved_registrations(None, state, refresh=True))
+    await asyncio.sleep(0)
+    booked = await asyncio.wait_for(book_visitor(None, state, new_registration="BB00BBB"), timeout=0.2)
+    assert booked["registration"] == "BB00BBB"
+    gate.set()
+    await refresh
+
+
+@pytest.mark.asyncio
+async def test_saved_booking_uses_warm_choice_without_redundant_list_fetch(monkeypatch):
+    state = runtime()
+    class Cache:
+        def cached_vehicles(self):
+            return [VehicleOption("v1", "AA00AAA", "AA00AAA")]
+    state.read_cache = Cache()
+    async def duplicate_fetch(*_):
+        raise AssertionError("must use setup cache before prepare revalidates")
+    monkeypatch.setattr("custom_components.paysmarti_visitor.services.list_saved_vehicles", duplicate_fetch)
+    receipt = await book_visitor(None, state, saved_vehicle_id="v1")
+    assert receipt["registration"] == "AA00AAA"
+
+
+@pytest.mark.asyncio
+async def test_confirmed_save_starts_cache_refresh_without_waiting_for_it():
+    state = runtime(enabled=True)
+    gate = asyncio.Event()
+    class Cache:
+        def __init__(self): self.calls = 0
+        def start_vehicle_refresh(self):
+            self.calls += 1
+            return asyncio.create_task(gate.wait())
+    state.read_cache = Cache()
+    receipt = await asyncio.wait_for(book_visitor(None, state, new_registration="BB00BBB", save=True), timeout=0.2)
+    assert receipt["registration"] == "BB00BBB"
+    assert state.read_cache.calls == 1
+    gate.set()
+
+
+@pytest.mark.asyncio
 async def test_dismissed_result_is_hidden_until_next_attempt():
     from custom_components.paysmarti_visitor import services
 
@@ -390,7 +445,7 @@ async def test_actions_are_registered_with_entry_target_and_response():
         config_entries=SimpleNamespace(async_get_entry=lambda entry_id: state.entry if entry_id == "one" else None),
     )
     assert await async_setup(hass, {})
-    assert set(registered) == {"book_visitor", "list_saved_registrations", "get_last_result", "dismiss_last_result"}
+    assert set(registered) == {"book_visitor", "list_saved_registrations", "list_booked_sessions", "get_last_result", "dismiss_last_result"}
     assert all(item[2] == SupportsResponse.ONLY for item in registered.values())
     call = SimpleNamespace(data=registered["get_last_result"][1]({"config_entry_id": "one"}))
     assert (await registered["get_last_result"][0](call))["status"] == "none"

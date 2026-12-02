@@ -15,9 +15,10 @@ from homeassistant import loader
 from .auth import PaysmartiAuthenticator
 from .booking import PaysmartiBooker
 from .const import ALLOWED_HOSTS
-from .discovery import discover_context
+from .discovery import discover_context_with_vehicles
 from .models import AuthenticationFailed, BookingContext, InteractiveChallenge, UnexpectedPage, UnexpectedRedirect
 from .outcome import AttemptJournal
+from .read_cache import ReadCache
 from .services import async_register_services
 from .session import create_paysmarti_session
 
@@ -53,6 +54,7 @@ class PaysmartiRuntime:
     lock: asyncio.Lock
     session: object
     entry: ConfigEntry
+    read_cache: ReadCache | None = None
     journal: AttemptJournal | None = None
     last_error: dict | None = None
 
@@ -70,7 +72,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     authenticator = PaysmartiAuthenticator(session, ALLOWED_HOSTS)
     try:
         await authenticator.login(entry.data["email"], entry.data["password"])
-        context = await discover_context(session, entry.data["permit_label"], entry.data["street_label"])
+        context, vehicles = await discover_context_with_vehicles(
+            session, entry.data["permit_label"], entry.data["street_label"])
     except (AuthenticationFailed, InteractiveChallenge) as exc:
         session.detach()
         if journal is not None:
@@ -83,7 +86,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady("Paysmarti account or booking context unavailable") from exc
     entry.runtime_data = PaysmartiRuntime(
         authenticator, context, PaysmartiBooker(session, context), asyncio.Lock(), session, entry,
-        journal=journal,
+        read_cache=ReadCache(hass, entry, context, vehicles), journal=journal,
     )
     return True
 
@@ -104,6 +107,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Discard the account's cookies on unload."""
     if entry.runtime_data.journal is not None:
         entry.runtime_data.journal.close()
+    if entry.runtime_data.read_cache is not None:
+        await entry.runtime_data.read_cache.close()
     entry.runtime_data.session.detach()
     entry.runtime_data = None
     return True
