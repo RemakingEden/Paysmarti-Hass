@@ -236,8 +236,9 @@ test('cached choices and sessions show while both refreshes spin and Book stays 
   let releaseVehicles, releaseSessions;
   responses.list_saved_registrations = request => request.service_data.refresh
     ? new Promise(resolve => {releaseVehicles = resolve;}) : {response:list};
+  const now = Date.now();
   const session = {permit:'PERMIT42',location:'Example Street',registration:'AB12CDE',name:'Example Guest',
-    starts_at:'2099-12-02T12:00:00+00:00',ends_at:'2099-12-02T23:59:00+00:00',upcoming:true};
+    starts_at:new Date(now - 60_000).toISOString(),ends_at:new Date(now + 3_600_000).toISOString()};
   responses.list_booked_sessions = request => request.service_data.refresh
     ? new Promise(resolve => {releaseSessions = resolve;}) : {response:{sessions:[session]}};
   const root = await open();
@@ -252,6 +253,39 @@ test('cached choices and sessions show while both refreshes spin and Book stays 
   assert.equal(root.querySelector('#vehicles-spinner').hidden, true);
   assert.equal(root.querySelector('#sessions-spinner').hidden, true);
 });
+test('bookings table shows registration, name, start, and expiry only', async () => {
+  const now = Date.now();
+  responses.list_booked_sessions = {sessions:[{
+    permit:'PERMIT42', location:'Example Street', registration:'AB12CDE', name:'Visitor',
+    starts_at:new Date(now - 60_000).toISOString(),
+    ends_at:new Date(now + 3_600_000).toISOString(),
+  }]};
+  const root = await open();
+  const headings = [...root.querySelectorAll('#sessions-table th')].map(cell => cell.textContent);
+  assert.deepEqual(headings, ['Registration', 'Name', 'Start', 'Expiry']);
+  const cells = [...root.querySelectorAll('#sessions-body td')].map(cell => cell.textContent);
+  assert.equal(cells.length, 4);
+  assert.equal(cells[0], 'AB12CDE');
+  assert.equal(cells[1], 'Visitor');
+  assert.doesNotMatch(root.querySelector('#sessions-body').textContent, /PERMIT42|Example Street/);
+  assert.match(root.querySelector('#sessions-heading').textContent, /Active bookings/);
+});
+test('upcoming booking stays hidden until its start time, then appears automatically', async () => {
+  const now = Date.now();
+  let currentTime = now;
+  window.Date.now = () => currentTime;
+  responses.list_booked_sessions = {sessions:[{
+    permit:'PERMIT42', location:'Example Street', registration:'AB12CDE', name:'Visitor',
+    starts_at:new Date(now + 80).toISOString(),
+    ends_at:new Date(now + 60_000).toISOString(),
+  }]};
+  const root = await open();
+  assert.equal(root.querySelector('#sessions-body').textContent, '');
+  assert.equal(root.querySelector('#sessions-empty').hidden, false);
+  currentTime = now + 100;
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.match(root.querySelector('#sessions-body').textContent, /AB12CDE/);
+});
 
 test('expired cached sessions disappear before the live response arrives', async () => {
   let release;
@@ -261,7 +295,7 @@ test('expired cached sessions disappear before the live response arrives', async
       starts_at:'2001-01-01T09:00:00+00:00',ends_at:'2001-01-01T23:59:00+00:00'}]}};
   const root = await open();
   assert.doesNotMatch(root.querySelector('#sessions-table').textContent, /OLD123/);
-  assert.match(root.querySelector('#sessions-empty').textContent, /No current or upcoming sessions/);
+  assert.match(root.querySelector('#sessions-empty').textContent, /No active sessions/);
   release({response:{sessions:[]}}); await flush();
 });
 test('an open card removes a session when its end time passes', async () => {

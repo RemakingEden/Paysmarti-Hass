@@ -207,11 +207,10 @@
       this._clearExpiryTimer();
       this._sessionsBody.replaceChildren();
       const now = Date.now();
-      const rows = this._sessions.filter(item => Date.parse(item.ends_at) > now);
+      const rows = this._sessions.filter(item => Date.parse(item.starts_at) <= now && Date.parse(item.ends_at) > now);
       for (const item of rows) {
         const row = document.createElement('tr');
-        const values = [Date.parse(item.starts_at) > now ? 'Upcoming' : 'Active', item.registration,
-          item.name, item.permit, item.location, timestamp(item.starts_at), timestamp(item.ends_at)];
+        const values = [item.registration, item.name, timestamp(item.starts_at), timestamp(item.ends_at)];
         for (const value of values) {
           const cell = document.createElement('td');
           cell.textContent = value || '';
@@ -220,10 +219,15 @@
         this._sessionsBody.append(row);
       }
       this._sessionsEmpty.hidden = rows.length > 0;
-      if (this.isConnected && rows.length) {
-        const nextEnd = Math.min(...rows.map(item => Date.parse(item.ends_at)));
+      if (this.isConnected) {
+        const nextChange = this._sessions.reduce((soonest, item) => {
+          const start = Date.parse(item.starts_at);
+          const end = Date.parse(item.ends_at);
+          return Math.min(soonest, start > now ? start : Infinity, end > now ? end : Infinity);
+        }, Infinity);
+        if (!Number.isFinite(nextChange)) return;
         this._expiryTimer = window.setTimeout(() => this._renderSessions(),
-          Math.min(Math.max(nextEnd - now + 1, 1), 2_147_483_647));
+          Math.min(Math.max(nextChange - now + 1, 1), 2_147_483_647));
       }
     }
 
@@ -424,10 +428,10 @@
           <div class="actions"><button id="book" type="button">Book</button><button id="refresh" type="button">Refresh</button></div>
           <div id="list-error" role="alert"></div>
           <div id="result" role="status" aria-live="polite" aria-atomic="true" hidden></div>
-          <section id="sessions" aria-labelledby="sessions-heading"><h2 id="sessions-heading">Current and upcoming bookings <span id="sessions-spinner" class="spinner" role="img" aria-label="Updating bookings" hidden></span></h2>
+          <section id="sessions" aria-labelledby="sessions-heading"><h2 id="sessions-heading">Active bookings <span id="sessions-spinner" class="spinner" role="img" aria-label="Updating bookings" hidden></span></h2>
             <div id="sessions-error" role="alert"></div>
-            <div id="sessions-scroll"><table id="sessions-table"><thead><tr><th>Status</th><th>Registration</th><th>Name</th><th>Permit</th><th>Location</th><th>Start</th><th>End</th></tr></thead><tbody id="sessions-body"></tbody></table></div>
-            <div id="sessions-empty">No current or upcoming sessions.</div>
+            <div id="sessions-scroll"><table id="sessions-table"><thead><tr><th>Registration</th><th>Name</th><th>Start</th><th>Expiry</th></tr></thead><tbody id="sessions-body"></tbody></table></div>
+            <div id="sessions-empty">No active sessions.</div>
           </section>
         </ha-card>`;
       const q = selector => this.shadowRoot.querySelector(selector);
