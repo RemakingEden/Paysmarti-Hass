@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.paysmarti_visitor.discovery import discover_context, discover_context_with_vehicles, list_saved_vehicles
+from custom_components.paysmarti_visitor.discovery import discover_context, discover_context_with_vehicles, list_permits, list_saved_vehicles
 from custom_components.paysmarti_visitor.models import UnexpectedPage, VehicleOption
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -75,6 +75,14 @@ def test_setup_returns_saved_vehicles_without_another_request():
     assert context.permit_label == "Fixture Visitor Permit"
     assert vehicles == [VehicleOption("fixture-vehicle", "AA00AAA", "AA00AAA (Fixture)")]
     assert len(session.calls) == 2
+
+
+def test_configure_lists_current_permits_without_old_label_or_runtime():
+    session = Session(with_second_permit())
+    assert [option.label for option in run(list_permits(session))] == [
+        "Fixture Visitor Permit", "Other Visitor Permit",
+    ]
+    assert len(session.calls) == 1
 
 
 @pytest.mark.parametrize("permit,step,code", [

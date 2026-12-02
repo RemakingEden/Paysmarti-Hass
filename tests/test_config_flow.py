@@ -75,6 +75,9 @@ def setup(monkeypatch):
         return context
 
     monkeypatch.setattr(config_flow, "discover_context", discover)
+    async def permits(_session):
+        return (PermitOption("p1", "Visitor"),)
+    monkeypatch.setattr(config_flow, "list_permits", permits, raising=False)
     return config_flow, sessions, context
 
 
@@ -185,6 +188,19 @@ async def test_reauth_changes_only_credentials(setup):
 
 
 @pytest.mark.asyncio
+async def test_reauth_succeeds_when_saved_permit_has_expired(setup, monkeypatch):
+    module, _, _ = setup
+    async def old_permit_unavailable(*_):
+        raise AssertionError("reauth must not require the old permit")
+    monkeypatch.setattr(module, "discover_context", old_permit_unavailable)
+    entry = SimpleNamespace(entry_id="one", data={"email": "a@example.test", "password": "old", "permit_label": "Expired", "street_label": "Main Street"}, options={}, update_listeners=[])
+    hass = FakeHass([entry])
+    result = await flow(module, hass, "reauth", "one").async_step_reauth_confirm({"email": "a@example.test", "password": "new"})
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["password"] == "new"
+
+
+@pytest.mark.asyncio
 async def test_reauth_rejects_different_account_before_login(setup):
     module, sessions, _ = setup
     entry = SimpleNamespace(entry_id="one", title="First", data={"email": "one@example.test", "password": "old", "permit_label": "Visitor", "street_label": "Main Street"}, options={})
@@ -267,10 +283,76 @@ async def test_attempt_recovery_precedes_unavailable_login(setup, monkeypatch):
 @pytest.mark.asyncio
 async def test_options_enable_save_only_when_chosen(setup):
     module, _, _ = setup
-    entry = SimpleNamespace(options={})
+    entry = SimpleNamespace(entry_id="one", data={"email": "a@example.test", "password": "secret", "permit_label": "Visitor", "street_label": "Main Street"}, options={})
+    hass = FakeHass([entry])
     options = module.PaysmartiVisitorOptionsFlow(entry)
+    options.hass = hass
     result = await options.async_step_init(None)
     assert result["type"] == "form"
     assert isinstance(result["data_schema"], probatio.Schema)
-    result = await options.async_step_init({"enable_save_new": True})
+    result = await options.async_step_init({"permit": "Visitor", "enable_save_new": True})
     assert result["data"] == {"enable_save_new": True}
+
+
+@pytest.mark.asyncio
+async def test_options_can_replace_expired_permit_even_without_runtime(setup, monkeypatch):
+    module, sessions, _ = setup
+    async def permits(_session):
+        return (PermitOption("p2", "Renewed Visitor Permit"),)
+    async def context(_session, permit, street):
+        assert permit == "Renewed Visitor Permit"
+        assert street == "Main Street"
+        return BookingContext("p2", permit, "s1", street)
+    monkeypatch.setattr(module, "list_permits", permits, raising=False)
+    monkeypatch.setattr(module, "discover_context", context)
+    entry = SimpleNamespace(entry_id="one", data={"email": "a@example.test", "password": "secret", "permit_label": "Expired Visitor Permit", "street_label": "Main Street"}, options={}, runtime_data=None)
+    hass = FakeHass([entry])
+    options = module.PaysmartiVisitorOptionsFlow(entry)
+    options.hass = hass
+    first = await options.async_step_init()
+    assert first["type"] == "form"
+    final = await options.async_step_init({"permit": "Renewed Visitor Permit", "enable_save_new": False})
+    assert final["type"] == "create_entry"
+    assert entry.data["permit_label"] == "Renewed Visitor Permit"
+    assert hass.reloads == ["one"]
+    assert sessions[0].detached
+
+
+@pytest.mark.asyncio
+async def test_options_login_failure_preserves_old_permit(setup):
+    module, sessions, _ = setup
+    FakeAuthenticator.error = AuthenticationFailed()
+    entry = SimpleNamespace(entry_id="one", data={"email": "a@example.test", "password": "secret", "permit_label": "Expired", "street_label": "Main Street"}, options={})
+    hass = FakeHass([entry])
+    options = module.PaysmartiVisitorOptionsFlow(entry)
+    options.hass = hass
+    result = await options.async_step_init()
+    assert result["type"] == "form"
+    assert result["errors"]["base"] == "invalid_auth"
+    assert entry.data["permit_label"] == "Expired"
+    assert hass.reloads == []
+    assert sessions[0].detached
+
+
+@pytest.mark.asyncio
+async def test_options_asks_for_street_when_selected_permit_has_new_streets(setup, monkeypatch):
+    module, _, _ = setup
+    async def permits(_session):
+        return (PermitOption("p2", "Renewed"),)
+    async def context(_session, permit, street):
+        if street == "Old Street":
+            raise DiscoveryChoiceRequired("street", "/StepOne", (
+                StreetOption("s2", "New Street"), StreetOption("s3", "Other Street")))
+        return BookingContext("p2", permit, "s2", street)
+    monkeypatch.setattr(module, "list_permits", permits, raising=False)
+    monkeypatch.setattr(module, "discover_context", context)
+    entry = SimpleNamespace(entry_id="one", data={"email": "a@example.test", "password": "secret", "permit_label": "Expired", "street_label": "Old Street"}, options={})
+    hass = FakeHass([entry])
+    options = module.PaysmartiVisitorOptionsFlow(entry)
+    options.hass = hass
+    await options.async_step_init()
+    street_step = await options.async_step_init({"permit": "Renewed", "enable_save_new": True})
+    assert street_step["step_id"] == "street"
+    result = await options.async_step_street({"street": "New Street"})
+    assert result["data"]["enable_save_new"] is True
+    assert entry.data["street_label"] == "New Street"

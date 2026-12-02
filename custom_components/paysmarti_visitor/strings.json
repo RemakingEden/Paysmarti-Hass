@@ -9,7 +9,7 @@
     "error": {"invalid_auth": "Paysmarti login could not complete. Check Home Assistant logs for the failing step", "login_challenge": "Complete the interactive challenge on Paysmarti", "cannot_connect": "Cannot connect to Paysmarti", "already_configured": "This account is already configured", "account_mismatch": "Enter the email already configured for this account"},
     "abort": {"booking_context_changed": "Permit or street could not be verified", "account_missing": "Account no longer exists"}
   },
-  "options": {"step": {"init": {"title": "Vehicle options", "data": {"enable_save_new": "Allow saving a new vehicle"}}}},
+  "options": {"step": {"init": {"title": "Visitor permit and vehicle options", "data": {"permit": "Permit", "enable_save_new": "Allow saving a new vehicle"}}, "street": {"title": "Choose street", "data": {"street": "Street"}}}, "error": {"invalid_auth": "Paysmarti login could not complete", "login_challenge": "Complete the interactive challenge on Paysmarti", "cannot_connect": "Cannot connect to Paysmarti", "booking_context_changed": "Permit or street could not be verified"}},
   "issues": {"form_changed": {"title": "Paysmarti booking form changed", "description": "The Paysmarti booking form is different from the supported flow. Check the integration and retry after it has been updated."}},
   "exceptions": {
     "save_disabled": {"message": "Saving a new vehicle is disabled for this account"},

@@ -58,6 +58,15 @@ async def discover_context(session, expected_permit: str | None, expected_street
     return context
 
 
+async def list_permits(session) -> tuple[PermitOption, ...]:
+    """List current choices without depending on a stored permit or runtime."""
+    html = await _page(session, "GET", VISITOR_URL)
+    choices = tuple(option for option, _ in permit_forms(html, _STEP_ONE))
+    if not choices or len({choice.label for choice in choices}) != len(choices):
+        raise UnexpectedPage("permit", urlsplit(VISITOR_URL).path, code="permit_changed")
+    return choices
+
+
 async def discover_context_with_vehicles(session, expected_permit: str | None,
                                          expected_street: str | None) -> tuple[BookingContext, list[VehicleOption]]:
     """Warm saved choices from the Step One response already used at setup."""
