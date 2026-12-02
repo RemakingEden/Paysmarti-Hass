@@ -19,6 +19,7 @@
       this._sessionsLoading = false;
       this._repeatVehiclesRefresh = false;
       this._repeatSessionsRefresh = false;
+      this._expiryTimer = null;
       this._loadedFor = null;
       this._generation = 0;
       this._render();
@@ -62,6 +63,15 @@
     }
 
     getCardSize() { return 5; }
+
+    connectedCallback() { this._renderSessions(); }
+
+    disconnectedCallback() { this._clearExpiryTimer(); }
+
+    _clearExpiryTimer() {
+      if (this._expiryTimer !== null) window.clearTimeout(this._expiryTimer);
+      this._expiryTimer = null;
+    }
 
     async _action(service, data = {}) {
       const result = await this._hass.callWS({
@@ -194,6 +204,7 @@
     }
 
     _renderSessions() {
+      this._clearExpiryTimer();
       this._sessionsBody.replaceChildren();
       const now = Date.now();
       const rows = this._sessions.filter(item => Date.parse(item.ends_at) > now);
@@ -209,6 +220,11 @@
         this._sessionsBody.append(row);
       }
       this._sessionsEmpty.hidden = rows.length > 0;
+      if (this.isConnected && rows.length) {
+        const nextEnd = Math.min(...rows.map(item => Date.parse(item.ends_at)));
+        this._expiryTimer = window.setTimeout(() => this._renderSessions(),
+          Math.min(Math.max(nextEnd - now + 1, 1), 2_147_483_647));
+      }
     }
 
     async _restore(generation = this._generation) {

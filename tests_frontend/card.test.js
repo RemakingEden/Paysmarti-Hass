@@ -1,4 +1,4 @@
-const { test, beforeEach } = require('node:test');
+const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const fs = require('node:fs');
@@ -36,6 +36,7 @@ beforeEach(() => {
     list_booked_sessions:{sessions:[]},
     book_visitor:{registration:'BB00BBB',starts_at:'2026-11-13T10:00:00+00:00',ends_at:'2026-11-13T23:59:00+00:00',reference:'REF1'} };
 });
+afterEach(() => window.close());
 test('appears in the card picker and opens with its default configuration', async () => {
   const pick = window.customCards?.find(item => item.type === 'paysmarti-visitor-card');
   assert.equal(pick?.name, 'Paysmarti Visitor');
@@ -262,6 +263,18 @@ test('expired cached sessions disappear before the live response arrives', async
   assert.doesNotMatch(root.querySelector('#sessions-table').textContent, /OLD123/);
   assert.match(root.querySelector('#sessions-empty').textContent, /No current or upcoming sessions/);
   release({response:{sessions:[]}}); await flush();
+});
+test('an open card removes a session when its end time passes', async () => {
+  const now = Date.now();
+  responses.list_booked_sessions = {sessions:[{
+    starts_at:new Date(now - 60_000).toISOString(), ends_at:new Date(now + 80).toISOString(),
+    registration:'AA00AAA', name:'Visitor', permit:'PERMIT', location:'Example Road',
+  }]};
+  const root = await open();
+  assert.match(root.querySelector('#sessions-body').textContent, /AA00AAA/);
+  await new Promise(resolve => setTimeout(resolve, 130));
+  assert.equal(root.querySelector('#sessions-body').textContent, '');
+  assert.equal(root.querySelector('#sessions-empty').hidden, false);
 });
 
 test('confirmed booking refreshes the sessions table without delaying its result', async () => {
