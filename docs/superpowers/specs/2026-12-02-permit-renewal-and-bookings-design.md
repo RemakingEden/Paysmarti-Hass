@@ -8,9 +8,9 @@ Keep the Paysmarti Visitor card usable when a visitor permit is renewed. Choose 
 
 - The Configure page lists the account's currently available visitor permits and selects one for new bookings. The card has no permit control.
 - A changed permit label can be replaced in Configure even when the integration entry cannot finish loading with its former label. The selected permit and street are verified against live Paysmarti forms before saving.
-- The card shows saved registration choices promptly when a recent in-memory copy exists and visibly indicates a live refresh. A cold load also shows progress.
-- A table below the booking controls shows all current and upcoming sessions returned for the account by Paysmarti History, regardless of where each was created. Sessions that have ended are omitted. Show registration, visitor name if available, permit, location, start, and end in local time.
-- A confirmed booking refreshes the bookings table. Saving a new registration makes it available without an unnecessary second fetch.
+- The saved registration picker and bookings table show cached data immediately when available, then each shows a spinner while updating in the background. Loading or refreshing either does not disable Book. A cold load shows progress while data arrives.
+- The picker is populated from integration setup, including before the first card open after a Home Assistant restart. The table below the booking controls shows all current and upcoming sessions returned for the account by Paysmarti History, regardless of where each was created. Sessions that have ended are omitted. Show registration, visitor name if available, permit, location, start, and end in local time.
+- A confirmed booking refreshes the bookings table. Saving a new registration makes it available without an unnecessary second fetch. Neither refresh delays the confirmed booking result.
 
 ## Constraints and failure behavior
 
@@ -22,7 +22,7 @@ Keep the Paysmarti Visitor card usable when a visitor permit is renewed. Choose 
 
 ## Approaches
 
-1. **Chosen: integration Configure page plus account-scoped memory cache.** Fetch permit choices during Configure using a fresh login, save the selected permit and street, reload the entry, and have the card use account-scoped response actions for saved registrations and History. A recent memory copy makes repeated card loads fast. This keeps permit selection away from the widget and uses the existing account boundary. It needs changes in configuration, services, parsing, and UI.
+1. **Chosen: integration Configure page plus account-scoped memory cache.** Fetch permit choices during Configure using a fresh login, save the selected permit and street, reload the entry, and have the card use account-scoped response actions for saved registrations and History. Populate saved choices from the Step One form already read during integration setup, so the first card open has them too. Return cached data first for both lists, then update them in the background with visible progress. This keeps permit selection away from the widget and uses the existing account boundary. It needs changes in configuration, services, parsing, and UI.
 2. **Card permit selector and browser cache.** This would keep the setup flow smaller, but every dashboard card would need to manage permit selection and browser persistence of account data. It conflicts with the requested simple widget.
 
 ## Configuration flow
@@ -31,15 +31,16 @@ The options flow opens with the existing Save new vehicle toggle and a permit ch
 
 ## Saved registrations
 
-Keep a per-entry in-memory snapshot with a short freshness period. `list_saved_registrations` returns that snapshot immediately when available, together with a freshness indicator; an explicit refresh path obtains the current form. The card renders cached choices immediately, starts a live refresh, and shows a small spinner beside the saved registration field until it completes. On a cold load, the spinner stays visible while choices load. A refresh error leaves previously shown choices visible and reports that they may be stale. Booking still revalidates the selected saved vehicle against Paysmarti before submission. Reuse any successful post-save list fetch to update the snapshot and avoid another immediate list fetch. Permit changes discard the snapshot.
+Keep a per-entry in-memory snapshot. The integration already reads Paysmarti's Step One form during setup; extract its saved registrations there and populate the snapshot without another network request. `list_saved_registrations` returns that snapshot immediately when available. The card then requests a live refresh in the background and shows a spinner beside the picker until it finishes. Its cached choices remain selectable and Book stays enabled. On a cold load without a snapshot, show the spinner while the list loads, but allow booking a typed new registration. A refresh error leaves previously shown choices visible and reports that they may be stale. Booking revalidates a selected saved vehicle against the current Step One form before submission and avoids an extra duplicate list fetch. After a successful save, update the snapshot through the read path without delaying the booking result or making a second identical fetch. Permit changes discard the snapshot.
 
 ## Booked sessions
 
-Add a read-only, entry-targeted response action for `/LeedsCC/History`. Read with the authenticated account session, reject redirects and unexpected responses, and parse only rows in the Booked sessions table. Require the expected columns and parse Paysmarti's day-first timestamps as Europe/London local times. Include rows whose end is after the current time; mark sessions starting later as upcoming. Preserve rows from every permit shown by the History page. A controlled refresh fetches current data when the card loads or after a confirmed booking, with a short in-memory freshness period for repeated card loads. The card renders an accessible table beneath the booking result, with loading, empty, and error states. The History action returns only fields needed for display and never sends page HTML or tokens to the browser.
+Add a read-only, entry-targeted response action for `/LeedsCC/History`. Read with an authenticated account session without holding the booking lock, reject redirects and unexpected responses, and parse only rows in the Booked sessions table. Require the expected columns and parse Paysmarti's day-first timestamps as Europe/London local times. Include rows whose end is after the current time; mark sessions starting later as upcoming. Preserve rows from every permit shown by the History page. Keep the parsed table in the same kind of per-entry memory cache as saved registrations, filtering out sessions that have ended even when serving an older snapshot. On card load, show cached rows immediately and start a background refresh with a table spinner; a confirmed booking triggers another refresh without delaying its result. A slow History read must not block Book. The card renders an accessible table beneath the booking result, with loading, empty, and error states. The History action returns only fields needed for display and never sends page HTML or tokens to the browser.
 
 ## Builder decisions
 
-- Pick a modest cache lifetime and refresh button behavior that avoids needless network calls while keeping the table and dropdown reasonably current.
+- Choose a short refresh throttle, request deduplication, and Refresh button behavior to avoid duplicate network calls if multiple cards open. Both data sets still visibly update after showing cached data.
+- Use a separate authenticated read session, or another safe mechanism, for background reads so their network waits never hold the booking lock. Keep that session account-scoped and discard its cookies on unload.
 - Use the existing card style and Home Assistant theme variables for the table and spinner. Make the table usable on narrow screens.
 - Choose a stable internal representation for session rows and enforce safe output formatting in the card.
 - Add focused parser, configuration, service, and card tests with synthetic data. Verify existing booking and journal behavior alongside the new flows.
