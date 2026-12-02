@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.paysmarti_visitor.discovery import discover_context, list_saved_vehicles
+from custom_components.paysmarti_visitor.discovery import discover_context, discover_context_with_vehicles, list_saved_vehicles
 from custom_components.paysmarti_visitor.models import UnexpectedPage, VehicleOption
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -67,6 +67,14 @@ def test_single_hidden_permit_and_street_use_current_form_values():
     assert "PermitId" not in session.calls[1][2]
     assert session.calls[1][2]["__RequestVerificationToken"] == "fixture-token-permit"
     assert all(call[3] is False and 0 < call[4] <= 30 for call in session.calls)
+
+
+def test_setup_returns_saved_vehicles_without_another_request():
+    session = Session()
+    context, vehicles = run(discover_context_with_vehicles(session, None, None))
+    assert context.permit_label == "Fixture Visitor Permit"
+    assert vehicles == [VehicleOption("fixture-vehicle", "AA00AAA", "AA00AAA (Fixture)")]
+    assert len(session.calls) == 2
 
 
 @pytest.mark.parametrize("permit,step,code", [

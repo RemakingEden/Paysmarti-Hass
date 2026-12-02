@@ -58,9 +58,20 @@ async def discover_context(session, expected_permit: str | None, expected_street
     return context
 
 
+async def discover_context_with_vehicles(session, expected_permit: str | None,
+                                         expected_street: str | None) -> tuple[BookingContext, list[VehicleOption]]:
+    """Warm saved choices from the Step One response already used at setup."""
+    context, step_html = await _discover(session, expected_permit, expected_street)
+    return context, _vehicles_from_step(step_html)
+
+
 async def list_saved_vehicles(session, context: BookingContext) -> list[VehicleOption]:
     """Refresh the current Step One list after revalidating permit and street."""
     _, step_html = await _discover(session, context.permit_label, context.street_label)
+    return _vehicles_from_step(step_html)
+
+
+def _vehicles_from_step(step_html: str) -> list[VehicleOption]:
     vehicles = []
     for value, label in form_options(step_html, _STEP_ONE, "VrmSelected"):
         # Spaces and case are display formatting. Anything else cannot safely
