@@ -14,6 +14,11 @@
       this._loadingInitial = false;
       this._canSave = false;
       this._vehicles = [];
+      this._sessions = [];
+      this._vehiclesLoading = false;
+      this._sessionsLoading = false;
+      this._repeatVehiclesRefresh = false;
+      this._repeatSessionsRefresh = false;
       this._loadedFor = null;
       this._generation = 0;
       this._render();
@@ -33,12 +38,19 @@
       this._loadingInitial = true;
       this._canSave = false;
       this._vehicles = [];
+      this._sessions = [];
+      this._vehiclesLoading = false;
+      this._sessionsLoading = false;
+      this._repeatVehiclesRefresh = false;
+      this._repeatSessionsRefresh = false;
       this._lastBackendResult = null;
       this._saved.replaceChildren(new Option('Choose saved registration', ''));
       this._new.value = '';
       this._save.checked = false;
       this._nickname.value = '';
       this._listError.textContent = '';
+      this._sessionsError.textContent = '';
+      this._renderSessions();
       this._showResult({status: 'none'});
       this._update();
       this._load();
@@ -65,37 +77,138 @@
       const generation = this._generation;
       this._loadingInitial = true;
       this._update();
-      await Promise.all([this._refresh(generation), this._restore(generation)]);
+      this._loadVehicles(generation);
+      this._loadSessions(generation);
+      await this._restore(generation);
       if (generation !== this._generation) return;
       this._loadingInitial = false;
       this._update();
     }
 
-    async _refresh(generation = this._generation) {
-      if (!this._hass || this._busy || generation !== this._generation) return;
-      this._busy = true;
+    _applyVehicles(data) {
+      this._vehicles = Array.isArray(data?.vehicles) ? data.vehicles : [];
+      this._canSave = data?.can_save_new === true;
+      const selected = this._saved.value;
+      this._saved.replaceChildren(new Option('Choose saved registration', ''));
+      for (const vehicle of this._vehicles) this._saved.add(new Option(vehicle.label, vehicle.id));
+      if (this._vehicles.some(vehicle => vehicle.id === selected)) this._saved.value = selected;
+      this._listError.textContent = '';
+      this._update();
+    }
+
+    async _loadVehicles(generation) {
+      this._vehiclesLoading = true;
       this._update();
       try {
-        const data = await this._action('list_saved_registrations');
+        const data = await this._action('list_saved_registrations', {refresh: false});
         if (generation !== this._generation) return;
-        this._vehicles = Array.isArray(data?.vehicles) ? data.vehicles : [];
-        this._canSave = data?.can_save_new === true;
-        const selected = this._saved.value;
-        this._saved.replaceChildren(new Option('Choose saved registration', ''));
-        for (const vehicle of this._vehicles) {
-          this._saved.add(new Option(vehicle.label, vehicle.id));
-        }
-        if (this._vehicles.some(vehicle => vehicle.id === selected)) this._saved.value = selected;
-        this._listError.textContent = '';
+        this._applyVehicles(data);
       } catch (_error) {
         if (generation !== this._generation) return;
-        this._listError.textContent = 'Saved registrations could not be loaded. Select Refresh to try again.';
+        this._listError.textContent = 'Cached registrations could not be loaded.';
       } finally {
         if (generation === this._generation) {
-          this._busy = false;
+          this._vehiclesLoading = false;
           this._update();
         }
       }
+      await this._refreshVehicles(generation);
+    }
+
+    async _refreshVehicles(generation = this._generation, repeatIfBusy = false) {
+      if (!this._hass || generation !== this._generation) return;
+      if (this._vehiclesLoading) {
+        if (repeatIfBusy) this._repeatVehiclesRefresh = true;
+        return;
+      }
+      this._vehiclesLoading = true;
+      this._update();
+      try {
+        const data = await this._action('list_saved_registrations', {refresh: true});
+        if (generation !== this._generation) return;
+        this._applyVehicles(data);
+      } catch (_error) {
+        if (generation === this._generation) this._listError.textContent = 'Saved registrations could not be updated. Cached choices may be out of date.';
+      } finally {
+        if (generation === this._generation) {
+          this._vehiclesLoading = false;
+          this._update();
+          if (this._repeatVehiclesRefresh) {
+            this._repeatVehiclesRefresh = false;
+            this._refreshVehicles(generation);
+          }
+        }
+      }
+    }
+
+    _applySessions(data) {
+      const now = Date.now();
+      this._sessions = (Array.isArray(data?.sessions) ? data.sessions : []).filter(
+        item => Number.isFinite(Date.parse(item.ends_at)) && Date.parse(item.ends_at) > now);
+      this._sessionsError.textContent = '';
+      this._renderSessions();
+    }
+
+    async _loadSessions(generation) {
+      this._sessionsLoading = true;
+      this._update();
+      try {
+        const data = await this._action('list_booked_sessions', {refresh: false});
+        if (generation !== this._generation) return;
+        this._applySessions(data);
+      } catch (_error) {
+        if (generation === this._generation) this._sessionsError.textContent = 'Cached bookings could not be loaded.';
+      } finally {
+        if (generation === this._generation) {
+          this._sessionsLoading = false;
+          this._update();
+        }
+      }
+      await this._refreshSessions(generation);
+    }
+
+    async _refreshSessions(generation = this._generation, repeatIfBusy = false) {
+      if (!this._hass || generation !== this._generation) return;
+      if (this._sessionsLoading) {
+        if (repeatIfBusy) this._repeatSessionsRefresh = true;
+        return;
+      }
+      this._sessionsLoading = true;
+      this._update();
+      try {
+        const data = await this._action('list_booked_sessions', {refresh: true});
+        if (generation !== this._generation) return;
+        this._applySessions(data);
+      } catch (_error) {
+        if (generation === this._generation) this._sessionsError.textContent = 'Bookings could not be updated. Cached sessions may be out of date.';
+      } finally {
+        if (generation === this._generation) {
+          this._sessionsLoading = false;
+          this._update();
+          if (this._repeatSessionsRefresh) {
+            this._repeatSessionsRefresh = false;
+            this._refreshSessions(generation);
+          }
+        }
+      }
+    }
+
+    _renderSessions() {
+      this._sessionsBody.replaceChildren();
+      const now = Date.now();
+      const rows = this._sessions.filter(item => Date.parse(item.ends_at) > now);
+      for (const item of rows) {
+        const row = document.createElement('tr');
+        const values = [Date.parse(item.starts_at) > now ? 'Upcoming' : 'Active', item.registration,
+          item.name, item.permit, item.location, timestamp(item.starts_at), timestamp(item.ends_at)];
+        for (const value of values) {
+          const cell = document.createElement('td');
+          cell.textContent = value || '';
+          row.append(cell);
+        }
+        this._sessionsBody.append(row);
+      }
+      this._sessionsEmpty.hidden = rows.length > 0;
     }
 
     async _restore(generation = this._generation) {
@@ -161,7 +274,10 @@
         }
       }
       if (generation !== this._generation) return;
-      if (data.save && this._result.dataset.kind === 'booked') await this._refresh();
+      if (this._result.dataset.kind === 'booked') {
+        this._refreshSessions(this._generation, true);
+        if (data.save) this._refreshVehicles(this._generation, true);
+      }
     }
 
     _showResult(result) {
@@ -241,11 +357,13 @@
       this._nicknameRow.hidden = this._saveRow.hidden || !this._save.checked;
       if (this._nicknameRow.hidden) this._nickname.value = '';
       this._bookButton.disabled = this._busy || this._loadingInitial || !valid || !effective;
-      this._refreshButton.disabled = this._busy;
+      this._refreshButton.disabled = this._busy || this._vehiclesLoading || this._sessionsLoading;
       this._saved.disabled = this._busy;
       this._new.disabled = this._busy;
       this._save.disabled = this._busy;
       this._nickname.disabled = this._busy;
+      this._vehiclesSpinner.hidden = !this._vehiclesLoading;
+      this._sessionsSpinner.hidden = !this._sessionsLoading;
     }
 
     _render() {
@@ -272,9 +390,16 @@
           #result[data-kind=preparing] { border-color:#4d6f95; background:#eaf2fa; color:#1c3956; }
           #result strong { display:block; margin-bottom:6px; }
           #dismiss-result { margin-top:10px; background:transparent; border:1px solid currentColor; color:inherit; }
+          .spinner { display:inline-block; width:14px; height:14px; margin-left:8px; vertical-align:middle; border:2px solid var(--divider-color, #999); border-top-color:var(--primary-color, #21618c); border-radius:50%; animation:spin .8s linear infinite; }
+          @keyframes spin { to { transform:rotate(360deg); } }
+          #sessions { margin-top:22px; }
+          #sessions-scroll { overflow-x:auto; }
+          #sessions-table { width:100%; border-collapse:collapse; font-size:.9rem; }
+          #sessions-table th, #sessions-table td { padding:8px; text-align:left; border-bottom:1px solid var(--divider-color, #ccc); white-space:nowrap; }
+          #sessions-error { color:var(--error-color, #b00020); }
         </style>
         <ha-card><h2>Paysmarti Visitor</h2>
-          <label for="saved">Saved registration</label><select id="saved"><option value="">Choose saved registration</option></select>
+          <label for="saved">Saved registration <span id="vehicles-spinner" class="spinner" role="img" aria-label="Updating saved registrations" hidden></span></label><select id="saved"><option value="">Choose saved registration</option></select>
           <label for="new">New registration</label><input id="new" type="text" autocomplete="off" maxlength="20" autocapitalize="characters" spellcheck="false">
           <div id="validation" role="alert"></div>
           <div id="save-row" hidden><label class="check"><input id="save" type="checkbox"> Save this registration</label></div>
@@ -283,6 +408,11 @@
           <div class="actions"><button id="book" type="button">Book</button><button id="refresh" type="button">Refresh</button></div>
           <div id="list-error" role="alert"></div>
           <div id="result" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+          <section id="sessions" aria-labelledby="sessions-heading"><h2 id="sessions-heading">Current and upcoming bookings <span id="sessions-spinner" class="spinner" role="img" aria-label="Updating bookings" hidden></span></h2>
+            <div id="sessions-error" role="alert"></div>
+            <div id="sessions-scroll"><table id="sessions-table"><thead><tr><th>Status</th><th>Registration</th><th>Name</th><th>Permit</th><th>Location</th><th>Start</th><th>End</th></tr></thead><tbody id="sessions-body"></tbody></table></div>
+            <div id="sessions-empty">No current or upcoming sessions.</div>
+          </section>
         </ha-card>`;
       const q = selector => this.shadowRoot.querySelector(selector);
       this._saved = q('#saved'); this._new = q('#new'); this._save = q('#save');
@@ -290,11 +420,15 @@
       this._bookButton = q('#book'); this._refreshButton = q('#refresh');
       this._effective = q('#effective'); this._validation = q('#validation');
       this._listError = q('#list-error'); this._result = q('#result');
+      this._vehiclesSpinner = q('#vehicles-spinner'); this._sessionsSpinner = q('#sessions-spinner');
+      this._sessionsBody = q('#sessions-body'); this._sessionsEmpty = q('#sessions-empty');
+      this._sessionsError = q('#sessions-error');
       this._saved.addEventListener('change', () => this._update());
       this._new.addEventListener('input', () => this._update());
       this._save.addEventListener('change', () => this._update());
       this._bookButton.addEventListener('click', () => this._book());
-      this._refreshButton.addEventListener('click', () => this._refresh());
+      this._refreshButton.addEventListener('click', () => { this._refreshVehicles(); this._refreshSessions(); });
+      this._renderSessions();
       this._update();
     }
   }

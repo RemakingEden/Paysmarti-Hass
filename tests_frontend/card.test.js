@@ -33,6 +33,7 @@ beforeEach(() => {
   window.eval(script);
   calls = [];
   responses = { list_saved_registrations:list, get_last_result:last,
+    list_booked_sessions:{sessions:[]},
     book_visitor:{registration:'BB00BBB',starts_at:'2026-11-13T10:00:00+00:00',ends_at:'2026-11-13T23:59:00+00:00',reference:'REF1'} };
 });
 test('appears in the card picker and opens with its default configuration', async () => {
@@ -228,4 +229,75 @@ test('failed journal read after a rejected request stays outcome unknown', async
   change('#new','BB00BBB'); root.querySelector('#book').click(); await flush(); await flush();
   assert.equal(root.querySelector('#result').dataset.kind, 'outcome_unknown');
   assert.match(root.querySelector('#result').textContent, /check Paysmarti before trying again/i);
+});
+
+test('cached choices and sessions show while both refreshes spin and Book stays enabled', async () => {
+  let releaseVehicles, releaseSessions;
+  responses.list_saved_registrations = request => request.service_data.refresh
+    ? new Promise(resolve => {releaseVehicles = resolve;}) : {response:list};
+  const session = {permit:'PERMIT42',location:'Example Street',registration:'AB12CDE',name:'Example Guest',
+    starts_at:'2099-12-02T12:00:00+00:00',ends_at:'2099-12-02T23:59:00+00:00',upcoming:true};
+  responses.list_booked_sessions = request => request.service_data.refresh
+    ? new Promise(resolve => {releaseSessions = resolve;}) : {response:{sessions:[session]}};
+  const root = await open();
+  assert.match(root.querySelector('#saved').textContent, /AA00AAA/);
+  assert.match(root.querySelector('#sessions-table').textContent, /AB12CDE/);
+  assert.equal(root.querySelector('#vehicles-spinner').hidden, false);
+  assert.equal(root.querySelector('#sessions-spinner').hidden, false);
+  change('#saved', 'one', 'change');
+  assert.equal(root.querySelector('#book').disabled, false);
+  releaseVehicles({response:list}); releaseSessions({response:{sessions:[session]}});
+  await flush();
+  assert.equal(root.querySelector('#vehicles-spinner').hidden, true);
+  assert.equal(root.querySelector('#sessions-spinner').hidden, true);
+});
+
+test('expired cached sessions disappear before the live response arrives', async () => {
+  let release;
+  responses.list_booked_sessions = request => request.service_data.refresh
+    ? new Promise(resolve => {release = resolve;})
+    : {response:{sessions:[{permit:'OLD',location:'Example Street',registration:'OLD123',name:'Old Guest',
+      starts_at:'2001-01-01T09:00:00+00:00',ends_at:'2001-01-01T23:59:00+00:00'}]}};
+  const root = await open();
+  assert.doesNotMatch(root.querySelector('#sessions-table').textContent, /OLD123/);
+  assert.match(root.querySelector('#sessions-empty').textContent, /No current or upcoming sessions/);
+  release({response:{sessions:[]}}); await flush();
+});
+
+test('confirmed booking refreshes the sessions table without delaying its result', async () => {
+  let release;
+  responses.list_booked_sessions = request => request.service_data.refresh
+    ? new Promise(resolve => {release = resolve;}) : {response:{sessions:[]}};
+  const root = await open();
+  change('#new','BB00BBB'); root.querySelector('#book').click(); await flush(); await flush();
+  assert.equal(root.querySelector('#result').dataset.kind, 'booked');
+  assert.ok(calls.filter(x => x.service === 'list_booked_sessions' && x.service_data.refresh).length >= 1);
+  release({response:{sessions:[]}}); await flush();
+});
+
+test('cold cached read shows loading progress and permits a typed registration', async () => {
+  let releaseVehicles;
+  responses.list_saved_registrations = request => request.service_data.refresh
+    ? {response:list} : new Promise(resolve => {releaseVehicles = resolve;});
+  const root = await open();
+  change('#new', 'BB00BBB');
+  assert.equal(root.querySelector('#vehicles-spinner').hidden, false);
+  assert.equal(root.querySelector('#book').disabled, false);
+  releaseVehicles({response:{vehicles:[],can_save_new:false}}); await flush();
+});
+
+test('booking during a running sessions refresh triggers another refresh after it finishes', async () => {
+  let releaseInitial;
+  let refreshes = 0;
+  responses.list_booked_sessions = request => {
+    if (!request.service_data.refresh) return {response:{sessions:[]}};
+    refreshes += 1;
+    if (refreshes === 1) return new Promise(resolve => {releaseInitial = resolve;});
+    return {response:{sessions:[]}};
+  };
+  const root = await open();
+  change('#new','BB00BBB'); root.querySelector('#book').click(); await flush(); await flush();
+  assert.equal(root.querySelector('#result').dataset.kind, 'booked');
+  releaseInitial({response:{sessions:[]}}); await flush(); await flush();
+  assert.equal(refreshes, 2);
 });
