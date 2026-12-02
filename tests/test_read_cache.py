@@ -68,3 +68,37 @@ async def test_history_cache_filters_expired_rows_even_without_refresh(monkeypat
     current[0] = datetime(2026, 12, 2, 13, 1, tzinfo=ZoneInfo("Europe/London"))
     assert cache.cached_history() == []
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_save_queues_second_vehicle_refresh_if_old_one_is_running(monkeypatch):
+    from custom_components.paysmarti_visitor import read_cache
+    gate = asyncio.Event()
+    calls = []
+    class Session:
+        def detach(self): pass
+    class Auth:
+        def __init__(self, session, hosts): pass
+        async def login(self, email, password): pass
+        async def ensure_visitor_session(self): pass
+    async def vehicles(session, context):
+        calls.append(1)
+        if len(calls) == 1:
+            await gate.wait()
+            return [VehicleOption("old", "AB12CDE", "AB12CDE")]
+        return [VehicleOption("new", "CD34EFG", "CD34EFG")]
+    monkeypatch.setattr(read_cache, "create_paysmarti_session", lambda hass: Session())
+    monkeypatch.setattr(read_cache, "PaysmartiAuthenticator", Auth)
+    monkeypatch.setattr(read_cache, "list_saved_vehicles", vehicles)
+    cache = ReadCache(object(), SimpleNamespace(data={"email": "a@example.test", "password": "secret"}),
+                      object(), [], now=lambda: NOW)
+    first = cache.start_vehicle_refresh()
+    await asyncio.sleep(0)
+    cache.start_vehicle_refresh(after_current=True)
+    gate.set()
+    await first
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert calls == [1, 1]
+    assert [item.id for item in cache.cached_vehicles()] == ["new"]
+    await cache.close()

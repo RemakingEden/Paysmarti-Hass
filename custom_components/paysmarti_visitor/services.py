@@ -137,6 +137,8 @@ async def book_visitor(hass, state, *, saved_vehicle_id: str | None = None,
                 None if normalized else saved_vehicle_id,
                 normalized or None, save, nickname,
             ))
+            if not normalized and prepared.registration != registration:
+                raise BookingRejected("Saved registration changed during booking preparation")
             await state.journal.mark_commit_started(attempt.id)
             committed = True
             receipt = await state.booker.commit(prepared)
@@ -176,7 +178,7 @@ async def book_visitor(hass, state, *, saved_vehicle_id: str | None = None,
         clear_page_error(hass, state.entry)
         refresh_warning = None
         if save and getattr(state, "read_cache", None) is not None:
-            state.read_cache.start_vehicle_refresh()
+            state.read_cache.start_vehicle_refresh(after_current=True)
         if save and getattr(state, "read_cache", None) is None:
             try:
                 await list_saved_vehicles(state.session, state.context)

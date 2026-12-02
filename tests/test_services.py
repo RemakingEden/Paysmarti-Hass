@@ -317,12 +317,28 @@ async def test_saved_booking_uses_warm_choice_without_redundant_list_fetch(monke
 
 
 @pytest.mark.asyncio
+async def test_saved_choice_changed_registration_rejects_before_commit():
+    state = runtime()
+    class Cache:
+        def cached_vehicles(self):
+            return [VehicleOption("v1", "AA00AAA", "AA00AAA")]
+    state.read_cache = Cache()
+    async def changed_registration(request):
+        return SimpleNamespace(registration="ZZ99ZZZ")
+    state.booker.prepare = changed_registration
+    with pytest.raises(ServiceValidationError):
+        await book_visitor(None, state, saved_vehicle_id="v1")
+    assert state.journal.current.status == "not_booked"
+    assert not any(event[0] == "commit_started" for event in state.journal.events)
+
+
+@pytest.mark.asyncio
 async def test_confirmed_save_starts_cache_refresh_without_waiting_for_it():
     state = runtime(enabled=True)
     gate = asyncio.Event()
     class Cache:
         def __init__(self): self.calls = 0
-        def start_vehicle_refresh(self):
+        def start_vehicle_refresh(self, *, after_current=False):
             self.calls += 1
             return asyncio.create_task(gate.wait())
     state.read_cache = Cache()

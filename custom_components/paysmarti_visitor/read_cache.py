@@ -28,6 +28,8 @@ class ReadCache:
         self._read_lock = asyncio.Lock()
         self._vehicle_task = None
         self._history_task = None
+        self._vehicle_followup = False
+        self._closed = False
 
     def cached_vehicles(self):
         return list(self._vehicles)
@@ -73,17 +75,26 @@ class ReadCache:
         await self._vehicle_task
         return self.cached_vehicles()
 
-    def start_vehicle_refresh(self):
+    def start_vehicle_refresh(self, *, after_current=False):
         """Schedule one refresh; callers may await the same task if needed."""
+        if self._closed:
+            return None
+        if self._vehicle_task is not None and not self._vehicle_task.done():
+            if after_current:
+                self._vehicle_followup = True
+            return self._vehicle_task
         if self._vehicle_task is None or self._vehicle_task.done():
             self._vehicle_task = asyncio.create_task(self._load_vehicles())
-            self._vehicle_task.add_done_callback(self._consume_background_result)
+            self._vehicle_task.add_done_callback(self._vehicle_refresh_done)
         return self._vehicle_task
 
-    @staticmethod
-    def _consume_background_result(task):
+    def _vehicle_refresh_done(self, task):
         if not task.cancelled():
             task.exception()
+        if self._vehicle_followup and not self._closed:
+            self._vehicle_followup = False
+            self._vehicle_task = None
+            self.start_vehicle_refresh()
 
     async def refresh_history(self):
         if self._history_task is None or self._history_task.done():
@@ -92,6 +103,8 @@ class ReadCache:
         return self.cached_history()
 
     async def close(self):
+        self._closed = True
+        self._vehicle_followup = False
         tasks = [task for task in (self._vehicle_task, self._history_task) if task and not task.done()]
         for task in tasks:
             task.cancel()
